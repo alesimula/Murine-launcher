@@ -423,6 +423,13 @@ public class Launcher extends StatefulActivity<LauncherState>
     // session on the server side.
     protected InstanceId mAllAppsSessionLogId;
     private LauncherState mPrevLauncherState;
+
+    // Delays between retries when the drawer search keyboard fails to show.
+    private static final int[] DRAWER_KEYBOARD_RETRY_DELAYS_MS = {10, 20, 40, 80};
+    private boolean mDrawerKeyboardPending;
+    private int mDrawerKeyboardRetryCount;
+    private final Runnable mDrawerKeyboardRetry = this::retryDrawerSearchKeyboard;
+
     private StartupLatencyLogger mStartupLatencyLogger;
     private CellPosMapper mCellPosMapper = CellPosMapper.DEFAULT;
 
@@ -1124,6 +1131,17 @@ public class Launcher extends StatefulActivity<LauncherState>
     }
 
     @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && mDrawerKeyboardPending) {
+            // showKeyboard() fails until the window has focus, so try again now that it does.
+            mAppsView.removeCallbacks(mDrawerKeyboardRetry);
+            mDrawerKeyboardRetryCount = 0;
+            retryDrawerSearchKeyboard();
+        }
+    }
+
+    @Override
     protected void onStop() {
         super.onStop();
         if (mDeferOverlayCallbacks) {
@@ -1285,6 +1303,13 @@ public class Launcher extends StatefulActivity<LauncherState>
                         .log(getAllAppsEntryEvent().get());
             }
         }
+
+        // Gesture driven opens show the keyboard once the swipe commits, see
+        // AbstractStateChangeTouchController#onDragEnd.
+        if (ALL_APPS.equals(state) && !ALL_APPS.equals(mPrevLauncherState)
+                && !mStateManager.isUserControlledTransition()) {
+            showDrawerSearchKeyboard();
+        }
         updateDisallowBack();
     }
 
@@ -1317,7 +1342,7 @@ public class Launcher extends StatefulActivity<LauncherState>
             getRotationHelper().setCurrentStateRequest(REQUEST_NONE);
         }
 
-        if (ALL_APPS.equals(mPrevLauncherState) && !ALL_APPS.equals(state)
+        if (!ALL_APPS.equals(state)
                 // Making sure mAllAppsSessionLogId is not null to avoid double logging.
                 && mAllAppsSessionLogId != null) {
             getAppsView().reset(false);
@@ -1325,14 +1350,48 @@ public class Launcher extends StatefulActivity<LauncherState>
             mAllAppsSessionLogId = null;
         }
 
-        if (ALL_APPS.equals(state) && !ALL_APPS.equals(mPrevLauncherState)
-                && LauncherPrefs.DRAWER_SEARCH_AUTOFOCUS.get(this)) {
-            ExtendedEditText searchInput = mAppsView.getSearchUiManager().getEditText();
-            if (searchInput != null) searchInput.showKeyboard();
+        if (ALL_APPS.equals(state)) {
+            // Fallback in case the keyboard couldn't be shown when the transition started.
+            if (!ALL_APPS.equals(mPrevLauncherState)) showDrawerSearchKeyboard();
+        } else {
+            // Any queued retry checks this flag, so this also cancels it.
+            mDrawerKeyboardPending = false;
         }
 
         // Set screen title for Talkback
         setTitle(state.getTitle());
+    }
+
+    /**
+     * Shows the keyboard for the all apps search box if search autofocus is enabled. If that
+     * fails, it is retried when the window gains focus.
+     */
+    public void showDrawerSearchKeyboard() {
+        if (!LauncherPrefs.DRAWER_SEARCH_AUTOFOCUS.get(this)) return;
+        mAppsView.removeCallbacks(mDrawerKeyboardRetry);
+        mDrawerKeyboardRetryCount = 0;
+        if (!tryShowDrawerSearchKeyboard() && hasWindowFocus()) {
+            // The window already has focus, so no focus change will trigger a retry.
+            scheduleDrawerSearchKeyboardRetry();
+        }
+    }
+
+    private boolean tryShowDrawerSearchKeyboard() {
+        ExtendedEditText searchInput = mAppsView.getSearchUiManager().getEditText();
+        mDrawerKeyboardPending = searchInput != null && !searchInput.showKeyboard();
+        return !mDrawerKeyboardPending;
+    }
+
+    private void retryDrawerSearchKeyboard() {
+        if (!mDrawerKeyboardPending || !ALL_APPS.equals(mStateManager.getTargetState())) return;
+        if (!tryShowDrawerSearchKeyboard()) scheduleDrawerSearchKeyboardRetry();
+    }
+
+    private void scheduleDrawerSearchKeyboardRetry() {
+        if (mDrawerKeyboardRetryCount < DRAWER_KEYBOARD_RETRY_DELAYS_MS.length) {
+            mAppsView.postDelayed(mDrawerKeyboardRetry,
+                    DRAWER_KEYBOARD_RETRY_DELAYS_MS[mDrawerKeyboardRetryCount++]);
+        }
     }
 
     /**

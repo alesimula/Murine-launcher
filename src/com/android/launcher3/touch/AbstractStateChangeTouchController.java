@@ -367,6 +367,9 @@ public abstract class AbstractStateChangeTouchController
         updateSwipeCompleteAnimation(anim, duration, targetState, velocity, fling);
         mCurrentAnimation.dispatchOnStart();
         if (targetState == LauncherState.ALL_APPS) {
+            // The swipe has committed to opening the drawer, so show the keyboard now rather
+            // than waiting for the rest of the animation.
+            if (mStartState != LauncherState.ALL_APPS) mLauncher.showDrawerSearchKeyboard();
             if (mAllAppsOvershootStarted) {
                 mLauncher.getAppsView().onRelease();
                 mAllAppsOvershootStarted = false;
